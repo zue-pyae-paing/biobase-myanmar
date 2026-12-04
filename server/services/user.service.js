@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import createError from "http-errors";
@@ -7,7 +6,7 @@ import User from "../models/user.js";
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
-const ALLOWED_ROLES = ["admin", "engineer", "user"];
+const ALLOWED_ROLES = ["admin", "engineer", "user", "staff"];
 
 const parseLimit = (value) => {
   const limit = Number.parseInt(value, 10);
@@ -19,24 +18,21 @@ const parseLimit = (value) => {
   return Math.min(limit, MAX_LIMIT);
 };
 
-const escapeRegex = (value) =>
-  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const encodeCursor = (user) =>
   Buffer.from(
     JSON.stringify({
       id: user._id.toString(),
       createdAt: user.createdAt.toISOString(),
-    })
+    }),
   ).toString("base64url");
 
 const decodeCursor = (cursor) => {
   if (!cursor) return null;
 
   try {
-    const value = JSON.parse(
-      Buffer.from(cursor, "base64url").toString("utf8")
-    );
+    const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
 
     if (
       !mongoose.isValidObjectId(value.id) ||
@@ -63,21 +59,31 @@ const validateUserId = (id) => {
 
 const userService = {
   // GET /users?limit=10&cursor=...&search=...
-  getAllUsers: async ({ limit, cursor, search } = {}) => {
+  getAllUsers: async ({ limit, cursor, search, role } = {}) => {
     const pageLimit = parseLimit(limit);
     const cursorData = decodeCursor(cursor);
     const query = {};
 
+    // Filter by role
+    const allowedRoles = ["admin", "engineer", "user", "staff"];
+
+    if (role) {
+      if (!allowedRoles.includes(role)) {
+        throw createError(400, "Invalid user role");
+      }
+
+      query.role = role;
+    }
+
+    // Search by name or email
     if (typeof search === "string" && search.trim()) {
       const keyword = escapeRegex(search.trim().slice(0, 100));
       const regex = new RegExp(keyword, "i");
 
-      query.$or = [
-        { name: regex },
-        { email: regex },
-      ];
+      query.$or = [{ name: regex }, { email: regex }];
     }
 
+    // Cursor pagination
     if (cursorData) {
       query.$and = [
         {
@@ -107,9 +113,7 @@ const userService = {
         limit: pageLimit,
         hasMore,
         nextCursor:
-          hasMore && data.length
-            ? encodeCursor(data[data.length - 1])
-            : null,
+          hasMore && data.length ? encodeCursor(data[data.length - 1]) : null,
       },
     };
   },
@@ -118,9 +122,7 @@ const userService = {
   getUserById: async (userId) => {
     validateUserId(userId);
 
-    const user = await User.findById(userId)
-      .select("-password -__v")
-      .lean();
+    const user = await User.findById(userId).select("-password -__v").lean();
 
     if (!user) {
       throw createError(404, "User not found");
@@ -215,24 +217,19 @@ const userService = {
       throw createError(400, "At least one field is required");
     }
 
-    const invalidFields = keys.filter(
-      (key) => !allowedFields.includes(key)
-    );
+    const invalidFields = keys.filter((key) => !allowedFields.includes(key));
 
     if (invalidFields.length) {
       throw createError(
         400,
-        `Fields cannot be updated here: ${invalidFields.join(", ")}`
+        `Fields cannot be updated here: ${invalidFields.join(", ")}`,
       );
     }
 
     const safeData = {};
 
     if (updateData.name !== undefined) {
-      if (
-        typeof updateData.name !== "string" ||
-        !updateData.name.trim()
-      ) {
+      if (typeof updateData.name !== "string" || !updateData.name.trim()) {
         throw createError(400, "Name is required");
       }
 
@@ -273,7 +270,7 @@ const userService = {
       {
         new: true,
         runValidators: true,
-      }
+      },
     ).select("-password -__v");
 
     if (!updatedUser) {
@@ -305,10 +302,7 @@ const userService = {
       });
 
       if (adminCount <= 1 && user.isActive) {
-        throw createError(
-          400,
-          "Cannot delete the last active admin"
-        );
+        throw createError(400, "Cannot delete the last active admin");
       }
     }
 
@@ -318,7 +312,6 @@ const userService = {
       message: "User deleted successfully",
     };
   },
-  
 };
 
 export default userService;

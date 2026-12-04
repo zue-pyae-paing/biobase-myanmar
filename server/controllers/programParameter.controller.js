@@ -57,7 +57,7 @@ const programParameterController = {
       const data = await programParameterService.getProgramParameterById(
         req.params.id,
       );
-      console.log(data, "getById");
+    
       return res.status(200).json({
         success: true,
         data,
@@ -72,7 +72,7 @@ const programParameterController = {
       const data = await programParameterService.getProgramParameterByLotId(
         req.params.lotNumberId,
       );
-      console.log(data, "getByLotId");
+     
       return res.status(200).json({
         success: true,
         data,

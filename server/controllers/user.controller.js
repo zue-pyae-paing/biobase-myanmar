@@ -5,12 +5,13 @@ const userController = {
   // GET /users?limit=10&cursor=...&search=...
   getAllUsers: async (req, res, next) => {
     try {
-      const { limit, cursor, search } = req.query;
+      const { limit, cursor, search, role } = req.query;
 
       const result = await userService.getAllUsers({
         limit,
         cursor,
         search,
+        role,
       });
 
       return res.status(200).json({
@@ -45,7 +46,7 @@ const userController = {
     try {
       const { userId } = req.params;
       const { role } = req.validated?.body ?? req.body;
-      console.log("Assigning role to user:", { userId, role });
+    
       // auth middleware must set req.user
       const currentAdminId = req.user?._id ?? req.user?.id;
 

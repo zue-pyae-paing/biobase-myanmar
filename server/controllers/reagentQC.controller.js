@@ -52,7 +52,7 @@ const reagentQCController = {
     try {
       const rawBody = req.validated?.body ?? req.body;
       const userId = getUserId(req.user);
-console.log(rawBody,userId, 'this is request data')
+
       const qcData = {
         ...rawBody,
         createdBy: userId ?? rawBody.createdBy,

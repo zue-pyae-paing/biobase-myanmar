@@ -114,7 +114,6 @@ const populateOptions = [
 ];
 
 const reagentQCService = {
-  // GET /reagent-qc?limit=10&cursor=...&search=...&reagentLotId=...
   getAllReagentQC: async ({ limit, cursor, search, reagentLotId } = {}) => {
     const parsedLimit = parseLimit(limit);
     const normalizedSearch = normalizeSearch(search);

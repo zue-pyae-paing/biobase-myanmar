@@ -12,7 +12,7 @@ const authService = {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
     const user = new User({ name, email, password: hashedPassword });
-    console.log("User created:", user);
+  
     return await user.save();
   },
   login: async (userData) => {

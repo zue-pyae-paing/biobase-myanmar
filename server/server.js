@@ -16,6 +16,9 @@ import userRoutes from "./routes/user.route.js";
 import overViewRoutes from "./routes/overview.route.js";
 import programParameterRoutes from "./routes/programParameter.route.js";
 import reagentLotRoutes from "./routes/reagentLot.routes.js";
+import customerRoutes from "./routes/customer.routes.js";
+import instrumentRoutes from "./routes/instrument.routes.js";
+import serviceRecordRoutes from "./routes/serviceRecord.routes.js";
 
 const app = express();
 
@@ -27,14 +30,15 @@ app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/reagents", reagentRoutes);
 app.use("/api/reagent-qc", reagentQCRoutes);
-app.use("/api/overviews", overViewRoutes); 
+app.use("/api/overviews", overViewRoutes);
 app.use("/api/program-parameters", programParameterRoutes);
-app.use("/api/reagent-lots", reagentLotRoutes); 
+app.use("/api/reagent-lots", reagentLotRoutes);
+app.use("/api/customers", customerRoutes);
+app.use("/api/instruments", instrumentRoutes);
+app.use("/api/service-records", serviceRecordRoutes);
 
-// Error middleware must be last
 app.use(errorMiddleware);
 
-// Create initial admin account if no admin exists
 const createAdminUser = async () => {
   const name = process.env.ADMIN_NAME;
   const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();

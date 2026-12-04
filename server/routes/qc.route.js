@@ -10,11 +10,13 @@ import {
   updateReagentQCSchema,
   deleteReagentQCSchema,
 } from "../validations/reagentQC.validator.js";
-
+import {exportQcHtmlPdf} from "../controllers/qc-pdf.controller.js";
 const router = express.Router();
 
 router.use(authMiddleware);
 router.use(allowRoles("admin", "engineer"));
+
+router.get("/export-pdf/:qcRecordId",exportQcHtmlPdf);
 
 router.get(
   "/",

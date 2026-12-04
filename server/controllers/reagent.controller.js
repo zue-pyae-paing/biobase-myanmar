@@ -63,7 +63,7 @@ const reagentController = {
       const { reagentId } = req.validated.params;
       const lotData = req.validated.body;
 
-     console.log("Creating reagent lot with data:", lotData, "for reagentId:", reagentId);
+   
       const userId = req.user?.id;
 
       if (!userId) {
