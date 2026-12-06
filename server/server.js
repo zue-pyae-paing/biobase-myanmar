@@ -19,6 +19,7 @@ import reagentLotRoutes from "./routes/reagentLot.routes.js";
 import customerRoutes from "./routes/customer.routes.js";
 import instrumentRoutes from "./routes/instrument.routes.js";
 import serviceRecordRoutes from "./routes/serviceRecord.routes.js";
+import meetingRecordRoutes from "./routes/meetingRecord.routes.js";
 
 const app = express();
 
@@ -36,6 +37,7 @@ app.use("/api/reagent-lots", reagentLotRoutes);
 app.use("/api/customers", customerRoutes);
 app.use("/api/instruments", instrumentRoutes);
 app.use("/api/service-records", serviceRecordRoutes);
+app.use("/api/meeting-records", meetingRecordRoutes);
 
 app.use(errorMiddleware);
 
