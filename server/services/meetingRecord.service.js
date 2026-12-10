@@ -207,7 +207,7 @@ async function getMeetingRecordById(recordId, userId) {
 }
 
 // ============================================
-// LIST MEETING RECORDS
+// LIST MEETING RECORDS - ALL USERS
 // ============================================
 
 async function listMeetingRecords(query, userId) {
@@ -219,10 +219,7 @@ async function listMeetingRecords(query, userId) {
 
   const filter = buildMeetingFilter(query);
 
-  // Keep existing user-specific list behavior.
-  if (userId) {
-    filter.createdBy = userId;
-  }
+  // User အားလုံးရဲ့ meeting records တွေကို ပြနိုင်ရန် createdBy filter မထည့်ထားပါ။
 
   const sort = buildSort(query);
 

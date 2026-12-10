@@ -135,7 +135,33 @@ const userController = {
     } catch (error) {
       next(error);
     }
-  }
+  },// PATCH /users/me
+  updateCurrentUserName: async (req, res, next) => {
+    try {
+      const currentUserId = req.user?._id ?? req.user?.id;
+
+      if (!currentUserId) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required",
+        });
+      }
+
+      const updateData = req.validated?.body ?? req.body;
+      const result = await userService.updateCurrentUserName(
+        currentUserId,
+        updateData,
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Name updated successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
 };
 
 export default userController;

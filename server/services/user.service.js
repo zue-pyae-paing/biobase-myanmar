@@ -1,12 +1,28 @@
+
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import createError from "http-errors";
 
 import User from "../models/user.js";
+import UserSession from "../models/userSession.js";
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
-const ALLOWED_ROLES = ["admin", "engineer", "user", "staff"];
+const BCRYPT_ROUNDS = 12;
+
+const SESSION_HISTORY_RETENTION =
+  7 * 24 * 60 * 60 * 1000;
+
+const ALLOWED_ROLES = [
+  "admin",
+  "engineer",
+  "user",
+  "staff",
+];
+
+// --------------------------------------------------
+// Helpers
+// --------------------------------------------------
 
 const parseLimit = (value) => {
   const limit = Number.parseInt(value, 10);
@@ -18,7 +34,25 @@ const parseLimit = (value) => {
   return Math.min(limit, MAX_LIMIT);
 };
 
-const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const validateUserId = (id) => {
+  if (!mongoose.isValidObjectId(id)) {
+    throw createError(400, "Invalid user ID");
+  }
+};
+
+const getSafeUser = (user) => {
+  const result = user.toObject
+    ? user.toObject()
+    : { ...user };
+
+  delete result.password;
+  delete result.__v;
+
+  return result;
+};
 
 const encodeCursor = (user) =>
   Buffer.from(
@@ -32,7 +66,9 @@ const decodeCursor = (cursor) => {
   if (!cursor) return null;
 
   try {
-    const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    const value = JSON.parse(
+      Buffer.from(cursor, "base64url").toString("utf8"),
+    );
 
     if (
       !mongoose.isValidObjectId(value.id) ||
@@ -51,24 +87,65 @@ const decodeCursor = (cursor) => {
   }
 };
 
-const validateUserId = (id) => {
-  if (!mongoose.isValidObjectId(id)) {
-    throw createError(400, "Invalid user ID");
+const revokeUserSessions = async (userId, reason) => {
+  const now = new Date();
+
+  await UserSession.updateMany(
+    {
+      userId,
+      revokedAt: null,
+    },
+    {
+      $set: {
+        revokedAt: now,
+        revokeReason: reason,
+        cleanupAt: new Date(
+          now.getTime() + SESSION_HISTORY_RETENTION,
+        ),
+      },
+    },
+  );
+};
+
+const ensureAnotherActiveAdminExists = async (userId) => {
+  const adminCount = await User.countDocuments({
+    role: "admin",
+    isActive: true,
+    _id: { $ne: userId },
+  });
+
+  if (adminCount === 0) {
+    throw createError(
+      400,
+      "Cannot remove or deactivate the last active admin",
+    );
   }
 };
 
+// --------------------------------------------------
+// User Service
+// --------------------------------------------------
+
 const userService = {
-  // GET /users?limit=10&cursor=...&search=...
-  getAllUsers: async ({ limit, cursor, search, role } = {}) => {
+  // ----------------------------------------------
+  // Get All Users
+  // ----------------------------------------------
+
+  getAllUsers: async ({
+    limit,
+    cursor,
+    search,
+    role,
+  } = {}) => {
     const pageLimit = parseLimit(limit);
     const cursorData = decodeCursor(cursor);
+
     const query = {};
 
-    // Filter by role
-    const allowedRoles = ["admin", "engineer", "user", "staff"];
+    // Role filter
 
     if (role) {
-      if (!allowedRoles.includes(role)) {
+      if (!ALLOWED_ROLES.includes(role)) {
         throw createError(400, "Invalid user role");
       }
 
@@ -76,22 +153,36 @@ const userService = {
     }
 
     // Search by name or email
+
     if (typeof search === "string" && search.trim()) {
-      const keyword = escapeRegex(search.trim().slice(0, 100));
+      const keyword = escapeRegex(
+        search.trim().slice(0, 100),
+      );
+
       const regex = new RegExp(keyword, "i");
 
-      query.$or = [{ name: regex }, { email: regex }];
+      query.$or = [
+        { name: regex },
+        { email: regex },
+      ];
     }
 
     // Cursor pagination
+
     if (cursorData) {
       query.$and = [
         {
           $or: [
-            { createdAt: { $lt: cursorData.createdAt } },
+            {
+              createdAt: {
+                $lt: cursorData.createdAt,
+              },
+            },
             {
               createdAt: cursorData.createdAt,
-              _id: { $lt: cursorData.id },
+              _id: {
+                $lt: cursorData.id,
+              },
             },
           ],
         },
@@ -100,12 +191,18 @@ const userService = {
 
     const users = await User.find(query)
       .select("-password -__v")
-      .sort({ createdAt: -1, _id: -1 })
+      .sort({
+        createdAt: -1,
+        _id: -1,
+      })
       .limit(pageLimit + 1)
       .lean();
 
     const hasMore = users.length > pageLimit;
-    const data = hasMore ? users.slice(0, pageLimit) : users;
+
+    const data = hasMore
+      ? users.slice(0, pageLimit)
+      : users;
 
     return {
       data,
@@ -113,16 +210,23 @@ const userService = {
         limit: pageLimit,
         hasMore,
         nextCursor:
-          hasMore && data.length ? encodeCursor(data[data.length - 1]) : null,
+          hasMore && data.length
+            ? encodeCursor(data[data.length - 1])
+            : null,
       },
     };
   },
 
-  // GET /users/:userId
+  // ----------------------------------------------
+  // Get User By ID
+  // ----------------------------------------------
+
   getUserById: async (userId) => {
     validateUserId(userId);
 
-    const user = await User.findById(userId).select("-password -__v").lean();
+    const user = await User.findById(userId)
+      .select("-password -__v")
+      .lean();
 
     if (!user) {
       throw createError(404, "User not found");
@@ -131,17 +235,36 @@ const userService = {
     return user;
   },
 
-  // POST /users
-  // Admin creates a user account.
-  createUser: async (userData) => {
-    const { name, email, password, role = "staff" } = userData;
+  // ----------------------------------------------
+  // Create User
+  // ----------------------------------------------
 
-    if (!name?.trim() || !email?.trim() || !password) {
-      throw createError(400, "Name, email and password are required");
+  createUser: async (userData) => {
+    const {
+      name,
+      email,
+      password,
+      role = "staff",
+    } = userData;
+
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      typeof email !== "string" ||
+      !email.trim() ||
+      typeof password !== "string"
+    ) {
+      throw createError(
+        400,
+        "Name, email and password are required",
+      );
     }
 
-    if (typeof password !== "string" || password.length < 8) {
-      throw createError(400, "Password must be at least 8 characters");
+    if (password.length < 8) {
+      throw createError(
+        400,
+        "Password must be at least 8 characters",
+      );
     }
 
     if (!ALLOWED_ROLES.includes(role)) {
@@ -150,43 +273,51 @@ const userService = {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const existingUser = await User.exists({
-      email: normalizedEmail,
-    });
+    try {
+      const user = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        password: await bcrypt.hash(
+          password,
+          BCRYPT_ROUNDS,
+        ),
+        role,
+        isActive: true,
+      });
 
-    if (existingUser) {
-      throw createError(409, "Email is already registered");
+      return getSafeUser(user);
+    } catch (error) {
+      if (error.code === 11000) {
+        throw createError(
+          409,
+          "Email is already registered",
+        );
+      }
+
+      throw error;
     }
-
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    const user = await User.create({
-      name: name.trim(),
-      email: normalizedEmail,
-      password: hashedPassword,
-      role,
-      isActive: true,
-    });
-
-    // Never return the password hash.
-    const result = user.toObject();
-    delete result.password;
-    delete result.__v;
-
-    return result;
   },
 
-  // PATCH /users/:userId/role
-  assignRoleToUser: async (userId, role, currentAdminId) => {
+  // ----------------------------------------------
+  // Assign Role
+  // ----------------------------------------------
+
+  assignRoleToUser: async (
+    userId,
+    role,
+    currentAdminId,
+  ) => {
     validateUserId(userId);
 
     if (!ALLOWED_ROLES.includes(role)) {
       throw createError(400, "Invalid user role");
     }
 
-    // Prevent the admin from accidentally changing their own role.
     if (String(userId) === String(currentAdminId)) {
-      throw createError(400, "You cannot change your own role");
+      throw createError(
+        400,
+        "You cannot change your own role",
+      );
     }
 
     const user = await User.findById(userId);
@@ -195,29 +326,62 @@ const userService = {
       throw createError(404, "User not found");
     }
 
+    if (
+      user.role === "admin" &&
+      user.isActive &&
+      role !== "admin"
+    ) {
+      await ensureAnotherActiveAdminExists(userId);
+    }
+
     user.role = role;
     await user.save();
 
-    const result = user.toObject();
-    delete result.password;
-    delete result.__v;
+    // Role changes should invalidate the old session.
+    // The user must login again to receive the new role.
 
-    return result;
+    await revokeUserSessions(userId, "security");
+
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          activeSessionId: null,
+        },
+        $inc: {
+          tokenVersion: 1,
+        },
+      },
+    );
+
+    return getSafeUser(user);
   },
 
-  // PATCH /users/:userId
-  // Role changes must go through assignRoleToUser.
+  // ----------------------------------------------
+  // Update User
+  // ----------------------------------------------
+
   updateUser: async (userId, updateData) => {
     validateUserId(userId);
 
-    const allowedFields = ["name", "email", "isActive"];
+    const allowedFields = [
+      "name",
+      "email",
+      "isActive",
+    ];
+
     const keys = Object.keys(updateData || {});
 
     if (!keys.length) {
-      throw createError(400, "At least one field is required");
+      throw createError(
+        400,
+        "At least one field is required",
+      );
     }
 
-    const invalidFields = keys.filter((key) => !allowedFields.includes(key));
+    const invalidFields = keys.filter(
+      (key) => !allowedFields.includes(key),
+    );
 
     if (invalidFields.length) {
       throw createError(
@@ -226,10 +390,19 @@ const userService = {
       );
     }
 
+    const user = await User.findById(userId);
+
+    if (!user) {
+      throw createError(404, "User not found");
+    }
+
     const safeData = {};
 
     if (updateData.name !== undefined) {
-      if (typeof updateData.name !== "string" || !updateData.name.trim()) {
+      if (
+        typeof updateData.name !== "string" ||
+        !updateData.name.trim()
+      ) {
         throw createError(400, "Name is required");
       }
 
@@ -239,12 +412,16 @@ const userService = {
     if (updateData.email !== undefined) {
       if (
         typeof updateData.email !== "string" ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(updateData.email.trim())
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+          updateData.email.trim(),
+        )
       ) {
         throw createError(400, "Invalid email address");
       }
 
-      safeData.email = updateData.email.trim().toLowerCase();
+      safeData.email = updateData.email
+        .trim()
+        .toLowerCase();
 
       const existingUser = await User.exists({
         email: safeData.email,
@@ -252,23 +429,164 @@ const userService = {
       });
 
       if (existingUser) {
-        throw createError(409, "Email is already registered");
+        throw createError(
+          409,
+          "Email is already registered",
+        );
       }
     }
 
     if (updateData.isActive !== undefined) {
       if (typeof updateData.isActive !== "boolean") {
-        throw createError(400, "isActive must be a boolean");
+        throw createError(
+          400,
+          "isActive must be a boolean",
+        );
+      }
+
+      if (
+        user.role === "admin" &&
+        user.isActive &&
+        updateData.isActive === false
+      ) {
+        await ensureAnotherActiveAdminExists(userId);
       }
 
       safeData.isActive = updateData.isActive;
     }
 
-    const updatedUser = await User.findByIdAndUpdate(
+    try {
+      const updatedUser = await User.findByIdAndUpdate(
+        userId,
+        {
+          $set: safeData,
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      ).select("-password -__v");
+
+      if (!updatedUser) {
+        throw createError(404, "User not found");
+      }
+
+      // Deactivated users must lose all active sessions.
+
+      if (
+        safeData.isActive === false &&
+        user.isActive
+      ) {
+        await revokeUserSessions(
+          userId,
+          "account_deactivated",
+        );
+
+        await User.updateOne(
+          { _id: userId },
+          {
+            $set: {
+              activeSessionId: null,
+            },
+            $inc: {
+              tokenVersion: 1,
+            },
+          },
+        );
+      }
+
+      return updatedUser;
+    } catch (error) {
+      if (error.code === 11000) {
+        throw createError(
+          409,
+          "Email is already registered",
+        );
+      }
+
+      throw error;
+    }
+  },
+
+  // ----------------------------------------------
+  // Delete User
+  // ----------------------------------------------
+
+  deleteUser: async (userId, currentAdminId) => {
+    validateUserId(userId);
+
+    if (String(userId) === String(currentAdminId)) {
+      throw createError(
+        400,
+        "You cannot delete your own account",
+      );
+    }
+
+    const user = await User.findById(userId);
+
+    if (!user) {
+      throw createError(404, "User not found");
+    }
+
+    if (user.role === "admin" && user.isActive) {
+      await ensureAnotherActiveAdminExists(userId);
+    }
+
+    // Revoke sessions before deleting the user.
+
+    await revokeUserSessions(
       userId,
-      { $set: safeData },
+      "account_deactivated",
+    );
+
+    await user.deleteOne();
+
+    return {
+      message: "User deleted successfully",
+    };
+  },
+
+  // ----------------------------------------------
+  // Update Current User Name
+  // ----------------------------------------------
+
+  updateCurrentUserName: async (
+    currentUserId,
+    updateData = {},
+  ) => {
+    validateUserId(currentUserId);
+
+    if (
+      typeof updateData.name !== "string" ||
+      !updateData.name.trim()
+    ) {
+      throw createError(400, "Name is required");
+    }
+
+    const trimmedName = updateData.name.trim();
+
+    if (
+      trimmedName.length < 2 ||
+      trimmedName.length > 80
+    ) {
+      throw createError(
+        400,
+        "Name must be between 2 and 80 characters",
+      );
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
       {
-        new: true,
+        _id: currentUserId,
+        isActive: true,
+      },
+      {
+        $set: {
+          name: trimmedName,
+        },
+      },
+      {
+        returnDocument: "after",
         runValidators: true,
       },
     ).select("-password -__v");
@@ -278,39 +596,6 @@ const userService = {
     }
 
     return updatedUser;
-  },
-
-  // DELETE /users/:userId
-  deleteUser: async (userId, currentAdminId) => {
-    validateUserId(userId);
-
-    if (String(userId) === String(currentAdminId)) {
-      throw createError(400, "You cannot delete your own account");
-    }
-
-    const user = await User.findById(userId);
-
-    if (!user) {
-      throw createError(404, "User not found");
-    }
-
-    // Do not remove the last admin account.
-    if (user.role === "admin") {
-      const adminCount = await User.countDocuments({
-        role: "admin",
-        isActive: true,
-      });
-
-      if (adminCount <= 1 && user.isActive) {
-        throw createError(400, "Cannot delete the last active admin");
-      }
-    }
-
-    await user.deleteOne();
-
-    return {
-      message: "User deleted successfully",
-    };
   },
 };
 
