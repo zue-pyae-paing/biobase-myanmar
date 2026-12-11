@@ -1,899 +1,686 @@
 
-import PDFDocument from "pdfkit";
+import puppeteer from "puppeteer";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
-  evaluateStatus,
   strVal,
-  formatValueWithRange,
   formatValueWithUnit,
 } from "./qc-pdf.evaluator.js";
 
 // --------------------------------------------------
-// Colors
+// Paths
 // --------------------------------------------------
 
-const COLORS = {
-  primary: "#D71920",
-  primaryDark: "#A61116",
-  primarySoft: "#FFF1F2",
-  primaryBorder: "#FECDD3",
-  ink: "#1E293B",
-  muted: "#64748B",
-  border: "#CBD5E1",
-  borderStrong: "#94A3B8",
-  surface: "#FFFFFF",
-  surfaceAlt: "#F8FAFC",
-  sampleSoft: "#FFF7ED",
-  sampleDark: "#9A3412",
-  sampleBorder: "#EA5800",
-};
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const FONT_DIR = path.resolve(
+  __dirname,
+  "../assets/fonts",
+);
+
+const REGULAR_FONT_PATH = path.join(
+  FONT_DIR,
+  "NotoSansMyanmar-Regular.ttf",
+);
+
+const BOLD_FONT_PATH = path.join(
+  FONT_DIR,
+  "NotoSansMyanmar-Bold.ttf",
+);
 
 // --------------------------------------------------
-// Status Badge
+// HTML Helpers
 // --------------------------------------------------
 
-function getBadgeTheme(status) {
-  switch (status) {
-    case "PASS":
-      return {
-        bg: COLORS.primary,
-        border: COLORS.primary,
-        text: "#FFFFFF",
-      };
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
 
-    case "QC PASS":
-      return {
-        bg: COLORS.primarySoft,
-        border: COLORS.primary,
-        text: COLORS.primaryDark,
-      };
+function safe(value, fallback = "-") {
+  return escapeHtml(strVal(value, fallback));
+}
 
-    case "SAMPLE PASS":
-      return {
-        bg: COLORS.sampleSoft,
-        border: COLORS.sampleBorder,
-        text: COLORS.sampleDark,
-      };
-
-    default:
-      return {
-        bg: COLORS.ink,
-        border: COLORS.ink,
-        text: "#FFFFFF",
-      };
+function formatList(value) {
+  if (Array.isArray(value)) {
+    return value.length
+      ? value.map((item) => strVal(item)).join(", ")
+      : "-";
   }
+
+  return strVal(value);
 }
 
-function drawStatusBadge(doc, x, y, status) {
-  const theme = getBadgeTheme(status);
+function getResultClass(value) {
+  const normalized = String(value ?? "")
+    .trim()
+    .toUpperCase();
 
-  doc.save();
-  doc.font("Helvetica-Bold").fontSize(7.5);
+  if (
+    normalized === "PASS" ||
+    normalized === "QC PASS" ||
+    normalized === "SAMPLE PASS"
+  ) {
+    return "result-pass";
+  }
 
-  const textWidth = doc.widthOfString(status);
-  const badgeW = textWidth + 14;
-  const badgeH = 14;
+  if (
+    normalized === "FAIL" ||
+    normalized === "FAILED"
+  ) {
+    return "result-fail";
+  }
 
-  doc
-    .roundedRect(x - badgeW, y, badgeW, badgeH, 4)
-    .fillAndStroke(theme.bg, theme.border);
+  return "result-neutral";
+}
 
-  doc
-    .fillColor(theme.text)
-    .text(status, x - badgeW, y + 3.5, {
-      width: badgeW,
-      align: "center",
-      lineBreak: false,
-    });
+function buildResult(value) {
+  const result = strVal(value);
 
-  doc.restore();
+  return `
+    <span class="result ${getResultClass(result)}">
+      ${escapeHtml(result)}
+    </span>
+  `;
+}
+
+function buildInfoRow(label, value) {
+  return `
+    <div class="info-row">
+      <div class="info-label">${safe(label)}</div>
+      <div class="info-value">${safe(value)}</div>
+    </div>
+  `;
 }
 
 // --------------------------------------------------
-// PDF Generator
+// QC Record
 // --------------------------------------------------
 
-export function buildPdfBufferWithPdfKit({
+function buildQcRecordCard(record, index) {
+  const unit = record.unit || "";
+
+  return `
+    <section class="record-card">
+      <div class="record-header">
+        <div>
+          <div class="record-title">
+            TEST #${index + 1}
+          </div>
+
+          <div class="record-date">
+            ${safe(record.qcDate)}
+          </div>
+        </div>
+
+        ${buildResult(record.qcResult)}
+      </div>
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>QC Value</th>
+            <th>QC Range</th>
+            <th>QC Result</th>
+            <th>Known Sample</th>
+            <th>Known Result</th>
+          </tr>
+        </thead>
+
+        <tbody>
+          <tr>
+            <td>
+              ${safe(
+                formatValueWithUnit(
+                  record.qcValue,
+                  unit,
+                ),
+              )}
+            </td>
+
+            <td>${safe(record.qcRange)}</td>
+
+            <td>${buildResult(record.qcResult)}</td>
+
+            <td>
+              ${safe(
+                formatValueWithUnit(
+                  record.knownSampleValue,
+                  unit,
+                ),
+              )}
+            </td>
+
+            <td>${buildResult(record.knownSampleResult)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="record-details">
+        <div class="detail-item">
+          <div class="detail-label">Precision</div>
+          <div class="detail-value">
+            ${safe(formatList(record.precision))}
+          </div>
+        </div>
+
+        <div class="detail-item">
+          <div class="detail-label">Tested By</div>
+          <div class="detail-value">
+            ${safe(record.testedBy)}
+          </div>
+        </div>
+
+        <div class="detail-item">
+          <div class="detail-label">Remarks</div>
+          <div class="detail-value">
+            ${safe(record.remarks)}
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// --------------------------------------------------
+// Program Parameters
+// --------------------------------------------------
+
+function buildProgramParameterCard(parameter, index) {
+  const fields = [
+    ["Primary Wave", parameter.priWave],
+    ["Secondary Wave", parameter.senWave],
+    ["Temperature", parameter.temperature],
+    ["Zero Setting", parameter.zeroSetting],
+    ["Start Point", parameter.startPoint],
+    ["End Point", parameter.endPoint],
+    ["Sample Volume", parameter.sampleVolume],
+    ["R1 Volume", parameter.r1Vol],
+    ["R2 Volume", parameter.r2Vol],
+    ["Method", parameter.method],
+    ["Unit", parameter.unit],
+  ];
+
+  return `
+    <section class="parameter-card">
+      <div class="parameter-title">
+        Parameter Set ${index + 1}
+      </div>
+
+      <div class="parameter-grid">
+        ${fields
+          .map(
+            ([label, value]) => `
+              <div class="parameter-item">
+                <div class="detail-label">
+                  ${safe(label)}
+                </div>
+
+                <div class="detail-value">
+                  ${safe(value)}
+                </div>
+              </div>
+            `,
+          )
+          .join("")}
+      </div>
+    </section>
+  `;
+}
+
+// --------------------------------------------------
+// HTML Template
+// --------------------------------------------------
+
+function buildHtml({
   category,
   productName,
   lotNo,
   assemblyDate,
-  qcRecords,
-  programParameters,
+  qcRecords = [],
+  programParameters = [],
+  regularFontBase64,
+  boldFontBase64,
 }) {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      bufferPages: true,
-      margins: {
-        top: 22,
-        bottom: 26,
-        left: 28,
-        right: 28,
-      },
+  const recordsHtml = qcRecords.length
+    ? qcRecords
+        .map((record, index) =>
+          buildQcRecordCard(record, index),
+        )
+        .join("")
+    : `
+      <div class="empty-state">
+        No QC records available.
+      </div>
+    `;
+
+  const parametersHtml = programParameters.length
+    ? programParameters
+        .map((parameter, index) =>
+          buildProgramParameterCard(parameter, index),
+        )
+        .join("")
+    : `
+      <div class="empty-state">
+        No program parameters available.
+      </div>
+    `;
+
+  return `
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="UTF-8" />
+
+        <style>
+          @font-face {
+            font-family: "NotoMyanmar";
+            src: url(
+              data:font/truetype;charset=utf-8;base64,${regularFontBase64}
+            ) format("truetype");
+            font-weight: 400;
+          }
+
+          @font-face {
+            font-family: "NotoMyanmar";
+            src: url(
+              data:font/truetype;charset=utf-8;base64,${boldFontBase64}
+            ) format("truetype");
+            font-weight: 700;
+          }
+
+          * {
+            box-sizing: border-box;
+          }
+
+          body {
+            margin: 0;
+            padding: 0;
+            background: #ffffff;
+            color: #242424;
+            font-family: "NotoMyanmar", sans-serif;
+            font-size: 9px;
+            line-height: 1.7;
+          }
+
+          .top-line {
+            height: 7px;
+            background: #D71920;
+            margin-bottom: 22px;
+          }
+
+          .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            padding-bottom: 16px;
+            border-bottom: 1px solid #e5e5e5;
+          }
+
+          .brand {
+            color: #D71920;
+            font-size: 20px;
+            font-weight: 700;
+          }
+
+          .brand-subtitle {
+            color: #777777;
+            font-size: 8px;
+          }
+
+          .report-title {
+            text-align: right;
+          }
+
+          .report-title h1 {
+            margin: 0;
+            font-size: 19px;
+            font-weight: 700;
+          }
+
+          .category {
+            display: inline-block;
+            margin-top: 5px;
+            padding: 3px 10px;
+            border-radius: 20px;
+            background: #fff0f0;
+            color: #D71920;
+            font-size: 8px;
+          }
+
+          .section {
+            margin-top: 21px;
+          }
+
+          .section-title {
+            margin-bottom: 10px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid #f0cccc;
+            color: #D71920;
+            font-size: 12px;
+            font-weight: 700;
+          }
+
+          .lot-card {
+            padding: 10px 13px;
+            border: 1px solid #e8e8e8;
+            border-radius: 7px;
+          }
+
+          .info-row {
+            display: grid;
+            grid-template-columns: 34% 66%;
+            gap: 8px;
+            padding: 5px 0;
+            border-bottom: 1px solid #f1f1f1;
+            break-inside: avoid;
+          }
+
+          .info-row:last-child {
+            border-bottom: none;
+          }
+
+          .info-label,
+          .detail-label {
+            color: #777777;
+          }
+
+          .info-value,
+          .detail-value {
+            color: #252525;
+            font-weight: 700;
+            overflow-wrap: anywhere;
+          }
+
+          .record-card {
+            margin-bottom: 13px;
+            padding: 12px;
+            border: 1px solid #e6e6e6;
+            border-radius: 8px;
+            break-inside: avoid;
+          }
+
+          .record-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 11px;
+          }
+
+          .record-title {
+            color: #D71920;
+            font-size: 11px;
+            font-weight: 700;
+          }
+
+          .record-date {
+            margin-top: 2px;
+            color: #777777;
+          }
+
+          .result {
+            display: inline-block;
+            padding: 3px 7px;
+            border-radius: 20px;
+            font-size: 8px;
+            font-weight: 700;
+            white-space: nowrap;
+          }
+
+          .result-pass {
+            color: #137547;
+            background: #e5f6ed;
+          }
+
+          .result-fail {
+            color: #b42318;
+            background: #fde8e7;
+          }
+
+          .result-neutral {
+            color: #555555;
+            background: #eeeeee;
+          }
+
+          .data-table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+          }
+
+          .data-table th {
+            padding: 7px 5px;
+            border: 1px solid #e6e6e6;
+            background: #f7f7f7;
+            color: #666666;
+            font-size: 7px;
+            font-weight: 700;
+            text-align: left;
+            overflow-wrap: anywhere;
+          }
+
+          .data-table td {
+            padding: 7px 5px;
+            border: 1px solid #e6e6e6;
+            font-size: 8px;
+            vertical-align: top;
+            overflow-wrap: anywhere;
+          }
+
+          .record-details {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 9px 15px;
+            margin-top: 11px;
+          }
+
+          .detail-item {
+            min-width: 0;
+          }
+
+          .detail-label {
+            margin-bottom: 2px;
+            font-size: 8px;
+          }
+
+          .detail-value {
+            overflow-wrap: anywhere;
+          }
+
+          .parameter-card {
+            margin-bottom: 10px;
+            padding: 12px;
+            border: 1px solid #e6e6e6;
+            border-radius: 7px;
+            break-inside: avoid;
+          }
+
+          .parameter-title {
+            margin-bottom: 9px;
+            color: #D71920;
+            font-weight: 700;
+            font-size: 10px;
+          }
+
+          .parameter-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px 16px;
+          }
+
+          .empty-state {
+            padding: 14px;
+            border: 1px dashed #dddddd;
+            border-radius: 6px;
+            color: #888888;
+            text-align: center;
+          }
+
+          .footer {
+            margin-top: 22px;
+            padding-top: 9px;
+            border-top: 1px solid #e5e5e5;
+            color: #888888;
+            font-size: 8px;
+            text-align: center;
+          }
+        </style>
+      </head>
+
+      <body>
+        <div class="top-line"></div>
+
+        <header class="header">
+          <div>
+            <div class="brand">BIOBASE Myanmar</div>
+            <div class="brand-subtitle">
+              Laboratory Management System
+            </div>
+          </div>
+
+          <div class="report-title">
+            <h1>QC Record</h1>
+            <div class="category">
+              ${safe(category)}
+            </div>
+          </div>
+        </header>
+
+        <section class="section">
+          <div class="section-title">
+            Lot Information
+          </div>
+
+          <div class="lot-card">
+            ${buildInfoRow("Product Name", productName)}
+            ${buildInfoRow("Lot No", lotNo)}
+            ${buildInfoRow("Assembly Date", assemblyDate)}
+          </div>
+        </section>
+
+        <section class="section">
+          <div class="section-title">
+            QC Records
+          </div>
+
+          ${recordsHtml}
+        </section>
+
+        <section class="section">
+          <div class="section-title">
+            Program Parameters
+          </div>
+
+          ${parametersHtml}
+        </section>
+
+        <footer class="footer">
+          BIOBASE Myanmar - QC Report
+        </footer>
+      </body>
+    </html>
+  `;
+}
+
+// --------------------------------------------------
+// Generate PDF Buffer
+// --------------------------------------------------
+
+export async function buildPdfBufferWithPdfKit(data) {
+  if (!fs.existsSync(REGULAR_FONT_PATH)) {
+    throw new Error(
+      `Noto Sans Myanmar regular font not found: ${REGULAR_FONT_PATH}`,
+    );
+  }
+
+  const regularFontBase64 = fs
+    .readFileSync(REGULAR_FONT_PATH)
+    .toString("base64");
+
+  const boldFontPath = fs.existsSync(BOLD_FONT_PATH)
+    ? BOLD_FONT_PATH
+    : REGULAR_FONT_PATH;
+
+  const boldFontBase64 = fs
+    .readFileSync(boldFontPath)
+    .toString("base64");
+
+  let browser;
+
+  try {
+    browser = await puppeteer.launch({
+      headless: true,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+      ],
     });
 
-    const chunks = [];
+    const page = await browser.newPage();
 
-    doc.on("data", (chunk) => chunks.push(chunk));
-    doc.on("end", () => resolve(Buffer.concat(chunks)));
-    doc.on("error", reject);
-
-    const pageWidth = doc.page.width;
-    const contentLeft = doc.page.margins.left;
-    const contentRight =
-      pageWidth - doc.page.margins.right;
-    const contentWidth = contentRight - contentLeft;
-    const bottomLimit =
-      doc.page.height - doc.page.margins.bottom;
-
-    // ----------------------------------------------
-    // Page Space Helper
-    // ----------------------------------------------
-
-    const ensureSpace = (height) => {
-      if (doc.y + height > bottomLimit) {
-        doc.addPage();
-        doc.y = doc.page.margins.top;
-      }
-    };
-
-    // ----------------------------------------------
-    // Header
-    // ----------------------------------------------
-
-    doc.y = doc.page.margins.top;
-
-    doc
-      .roundedRect(contentLeft, doc.y, contentWidth, 4, 2)
-      .fill(COLORS.primary);
-
-    doc.y += 9;
-
-    doc
-      .fillColor(COLORS.primary)
-      .font("Helvetica-Bold")
-      .fontSize(14.5)
-      .text(
-        "Biobase Myanmar QC Record",
-        contentLeft,
-        doc.y,
-        {
-          width: contentWidth,
-          align: "center",
-          lineBreak: false,
-        },
-      );
-
-    doc.y += 17;
-
-    const pillText = strVal(category, "Biochemistry");
-
-    doc.font("Helvetica-Bold").fontSize(7.8);
-
-    const pillW = Math.max(
-      doc.widthOfString(pillText) + 20,
-      72,
+    await page.setContent(
+      buildHtml({
+        ...data,
+        regularFontBase64,
+        boldFontBase64,
+      }),
+      {
+        waitUntil: "load",
+      },
     );
 
-    const pillH = 13.5;
-    const pillX =
-      contentLeft + (contentWidth - pillW) / 2;
-
-    doc
-      .roundedRect(pillX, doc.y, pillW, pillH, 6.5)
-      .fillAndStroke(
-        COLORS.primarySoft,
-        COLORS.primary,
-      );
-
-    doc
-      .fillColor(COLORS.primaryDark)
-      .text(pillText, pillX, doc.y + 3, {
-        width: pillW,
-        align: "center",
-        lineBreak: false,
-      });
-
-    doc.y += pillH + 8;
-
-    // ----------------------------------------------
-    // Lot Information
-    // ----------------------------------------------
-
-    const lotRows = [
-      ["Product Name:", strVal(productName)],
-      ["Lot No:", strVal(lotNo)],
-      ["Assembly Date:", strVal(assemblyDate)],
-    ];
-
-    const lotRowH = 16.5;
-    const lotCardH = lotRows.length * lotRowH;
-    const labelColW = 98;
-
-    ensureSpace(lotCardH + 6);
-
-    const lotStartY = doc.y;
-
-    doc
-      .roundedRect(
-        contentLeft,
-        lotStartY,
-        contentWidth,
-        lotCardH,
-        5,
-      )
-      .fill(COLORS.surface);
-
-    lotRows.forEach(([label, value], index) => {
-      const rowY = lotStartY + index * lotRowH;
-
-      doc
-        .rect(
-          contentLeft,
-          rowY,
-          labelColW,
-          lotRowH,
-        )
-        .fill(COLORS.primarySoft);
-
-      doc
-        .moveTo(contentLeft, rowY)
-        .lineTo(contentRight, rowY)
-        .lineWidth(0.5)
-        .strokeColor(COLORS.border)
-        .stroke();
-
-      doc
-        .moveTo(contentLeft + labelColW, rowY)
-        .lineTo(
-          contentLeft + labelColW,
-          rowY + lotRowH,
-        )
-        .lineWidth(0.5)
-        .strokeColor(COLORS.border)
-        .stroke();
-
-      doc
-        .fillColor(COLORS.primaryDark)
-        .font("Helvetica-Bold")
-        .fontSize(8.2)
-        .text(label, contentLeft + 7, rowY + 4.5, {
-          width: labelColW - 12,
-          lineBreak: false,
-        });
-
-      doc
-        .fillColor(COLORS.ink)
-        .font("Helvetica-Bold")
-        .fontSize(8.2)
-        .text(
-          value,
-          contentLeft + labelColW + 8,
-          rowY + 4.5,
-          {
-            width: contentWidth - labelColW - 14,
-            lineBreak: false,
-          },
-        );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
     });
 
-    doc
-      .roundedRect(
-        contentLeft,
-        lotStartY,
-        contentWidth,
-        lotCardH,
-        5,
-      )
-      .lineWidth(0.9)
-      .strokeColor(COLORS.borderStrong)
-      .stroke();
+    const pdfBuffer = await page.pdf({
+      format: "A4",
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: true,
 
-    doc.y = lotStartY + lotCardH + 8;
+      margin: {
+        top: "12mm",
+        right: "12mm",
+        bottom: "18mm",
+        left: "12mm",
+      },
 
-    // ----------------------------------------------
-    // QC Records
-    // ----------------------------------------------
+      headerTemplate: "<div></div>",
 
-    (qcRecords || []).forEach((rec, index) => {
-      const status = evaluateStatus(
-        rec.qcValue,
-        rec.qcResult,
-        rec.knownSampleValue,
-        rec.knownSampleResult,
-      );
+      footerTemplate: `
+        <div style="
+          width: 100%;
+          padding: 0 12mm;
+          display: flex;
+          justify-content: space-between;
+          font-family: sans-serif;
+          font-size: 8px;
+          color: #888;
+        ">
+          <span>BIOBASE Myanmar</span>
 
-      const precisionStr =
-        Array.isArray(rec.precision) &&
-        rec.precision.length > 0
-          ? rec.precision.join(", ")
-          : "-";
-
-      const testedByStr = strVal(rec.testedBy);
-      const remarksStr = strVal(rec.remarks);
-
-      const headerH = 19;
-      const thH = 20;
-      const tdH = 24;
-      const subRowH = 16;
-
-      doc.font("Helvetica").fontSize(7.8);
-
-      const remarkTextW = contentWidth - 72;
-
-      const remarkHeight = Math.max(
-        15.5,
-        doc.heightOfString(remarksStr, {
-          width: remarkTextW,
-        }) + 7,
-      );
-
-      const totalCardH =
-        headerH +
-        thH +
-        tdH +
-        subRowH +
-        remarkHeight;
-
-      ensureSpace(totalCardH + 6);
-
-      const cardX = contentLeft;
-      const cardY = doc.y;
-
-      doc
-        .roundedRect(
-          cardX,
-          cardY,
-          contentWidth,
-          totalCardH,
-          5,
-        )
-        .fill(COLORS.surface);
-
-      doc
-        .rect(
-          cardX,
-          cardY,
-          contentWidth,
-          headerH,
-        )
-        .fill(COLORS.surfaceAlt);
-
-      // Test Header
-      const testDateStr = strVal(
-        rec.qcDate || assemblyDate,
-      );
-
-      doc
-        .fillColor(COLORS.ink)
-        .font("Helvetica-Bold")
-        .fontSize(8.8)
-        .text(
-          `Test #${index + 1}`,
-          cardX + 9,
-          cardY + 5,
-          {
-            continued: true,
-            lineBreak: false,
-          },
-        );
-
-      doc
-        .fillColor(COLORS.primary)
-        .text("  |  ", {
-          continued: true,
-          lineBreak: false,
-        });
-
-      doc
-        .fillColor(COLORS.ink)
-        .text(testDateStr, {
-          lineBreak: false,
-        });
-
-      drawStatusBadge(
-        doc,
-        cardX + contentWidth - 7,
-        cardY + 2.5,
-        status,
-      );
-
-      // --------------------------------------------
-      // QC Values Table
-      // --------------------------------------------
-
-      const metricsY = cardY + headerH;
-      const colW = contentWidth / 4;
-
-      const headers = [
-        "QC Value",
-        "QC Result",
-        "Known Sample",
-        "Known Result",
-      ];
-
-      const values = [
-        formatValueWithRange(
-          rec.qcValue,
-          rec.unit,
-        ),
-
-        formatValueWithUnit(
-          rec.qcResult,
-          rec.unit,
-        ),
-
-        formatValueWithRange(
-          rec.knownSampleValue,
-          rec.unit,
-        ),
-
-        formatValueWithUnit(
-          rec.knownSampleResult,
-          rec.unit,
-        ),
-      ];
-
-      headers.forEach((header, columnIndex) => {
-        const cellX = cardX + columnIndex * colW;
-
-        // Header Cell
-        doc
-          .rect(cellX, metricsY, colW, thH)
-          .fill(COLORS.primarySoft);
-
-        doc
-          .rect(cellX, metricsY, colW, thH)
-          .lineWidth(0.5)
-          .strokeColor(COLORS.border)
-          .stroke();
-
-        doc
-          .fillColor(COLORS.primaryDark)
-          .font("Helvetica-Bold")
-          .fontSize(7.4)
-          .text(
-            header,
-            cellX + 2,
-            metricsY + 5.5,
-            {
-              width: colW - 4,
-              align: "center",
-              lineBreak: false,
-            },
-          );
-
-        // Value Cell
-        const valueY = metricsY + thH;
-
-        doc
-          .rect(cellX, valueY, colW, tdH)
-          .lineWidth(0.5)
-          .strokeColor(COLORS.border)
-          .stroke();
-
-        doc
-          .fillColor(COLORS.ink)
-          .font(
-            columnIndex < 2
-              ? "Helvetica-Bold"
-              : "Helvetica",
-          )
-          .fontSize(6.6)
-          .text(
-            values[columnIndex],
-            cellX + 2,
-            valueY + 7,
-            {
-              width: colW - 4,
-              align: "center",
-              lineBreak: false,
-            },
-          );
-      });
-
-      // --------------------------------------------
-      // Precision / Tested By
-      // --------------------------------------------
-
-      const subY = metricsY + thH + tdH;
-      const subLabelW = 58;
-      const subValueW =
-        (contentWidth - subLabelW * 2) / 2;
-
-      const subCells = [
-        {
-          x: cardX,
-          w: subLabelW,
-          bg: COLORS.surfaceAlt,
-          bold: true,
-          text: "Precision:",
-        },
-        {
-          x: cardX + subLabelW,
-          w: subValueW,
-          bg: COLORS.surface,
-          bold: false,
-          text: precisionStr,
-        },
-        {
-          x: cardX + subLabelW + subValueW,
-          w: subLabelW,
-          bg: COLORS.surfaceAlt,
-          bold: true,
-          text: "Tested By:",
-        },
-        {
-          x: cardX + subLabelW * 2 + subValueW,
-          w: subValueW,
-          bg: COLORS.surface,
-          bold: false,
-          text: testedByStr,
-        },
-      ];
-
-      subCells.forEach((cell) => {
-        doc
-          .rect(cell.x, subY, cell.w, subRowH)
-          .fill(cell.bg);
-
-        doc
-          .rect(cell.x, subY, cell.w, subRowH)
-          .lineWidth(0.5)
-          .strokeColor(COLORS.border)
-          .stroke();
-
-        doc
-          .fillColor(COLORS.ink)
-          .font(
-            cell.bold
-              ? "Helvetica-Bold"
-              : "Helvetica",
-          )
-          .fontSize(7.6)
-          .text(
-            cell.text,
-            cell.x + 5,
-            subY + 4.2,
-            {
-              width: cell.w - 10,
-              lineBreak: false,
-            },
-          );
-      });
-
-      // --------------------------------------------
-      // Remarks
-      // --------------------------------------------
-
-      const remarksY = subY + subRowH;
-
-      doc
-        .rect(
-          cardX,
-          remarksY,
-          subLabelW,
-          remarkHeight,
-        )
-        .fill(COLORS.surfaceAlt);
-
-      doc
-        .rect(
-          cardX + subLabelW,
-          remarksY,
-          contentWidth - subLabelW,
-          remarkHeight,
-        )
-        .fill("#FFFDFD");
-
-      doc
-        .rect(
-          cardX,
-          remarksY,
-          subLabelW,
-          remarkHeight,
-        )
-        .lineWidth(0.5)
-        .strokeColor(COLORS.border)
-        .stroke();
-
-      doc
-        .rect(
-          cardX + subLabelW,
-          remarksY,
-          contentWidth - subLabelW,
-          remarkHeight,
-        )
-        .lineWidth(0.5)
-        .strokeColor(COLORS.border)
-        .stroke();
-
-      doc
-        .fillColor(COLORS.ink)
-        .font("Helvetica-Bold")
-        .fontSize(7.6)
-        .text(
-          "Remarks:",
-          cardX + 5,
-          remarksY + 4.2,
-          {
-            width: subLabelW - 8,
-            lineBreak: false,
-          },
-        );
-
-      doc
-        .fillColor(COLORS.ink)
-        .font("Helvetica")
-        .fontSize(7.6)
-        .text(
-          remarksStr,
-          cardX + subLabelW + 5,
-          remarksY + 4.2,
-          {
-            width: contentWidth - subLabelW - 10,
-          },
-        );
-
-      // Card Border
-      doc
-        .roundedRect(
-          cardX,
-          cardY,
-          contentWidth,
-          totalCardH,
-          5,
-        )
-        .lineWidth(0.9)
-        .strokeColor(COLORS.borderStrong)
-        .stroke();
-
-      doc
-        .rect(cardX, cardY, 3.5, totalCardH)
-        .fill(COLORS.primary);
-
-      doc.y = cardY + totalCardH + 7;
+          <span>
+            Page
+            <span class="pageNumber"></span>
+            of
+            <span class="totalPages"></span>
+          </span>
+        </div>
+      `,
     });
 
-    // ----------------------------------------------
-    // Program Parameters
-    // ----------------------------------------------
-
-    if (
-      Array.isArray(programParameters) &&
-      programParameters.length > 0
-    ) {
-      ensureSpace(20);
-
-      doc
-        .roundedRect(
-          contentLeft,
-          doc.y,
-          contentWidth,
-          16,
-          4,
-        )
-        .fill(COLORS.primary);
-
-      doc
-        .fillColor("#FFFFFF")
-        .font("Helvetica-Bold")
-        .fontSize(8.2)
-        .text(
-          "Program Parameters",
-          contentLeft + 9,
-          doc.y + 4,
-          {
-            lineBreak: false,
-          },
-        );
-
-      doc.y += 20;
-
-      programParameters.forEach((program) => {
-        const rowH = 13.5;
-        const gridH = rowH * 4 + 4;
-        const bottomRowH = 16;
-        const cardH = gridH + bottomRowH;
-
-        ensureSpace(cardH + 6);
-
-        const px = contentLeft;
-        const py = doc.y;
-
-        doc
-          .roundedRect(
-            px,
-            py,
-            contentWidth,
-            cardH,
-            5,
-          )
-          .fill(COLORS.surface);
-
-        const pairs = [
-          ["Pri. Wave:", strVal(program.priWave)],
-          ["Sen. Wave:", strVal(program.senWave)],
-          ["Temp:", `${strVal(program.temperature)}°C`],
-          ["Zero Setting:", strVal(program.zeroSetting)],
-          [
-            "Start / End:",
-            `${strVal(program.startPoint)} / ${strVal(program.endPoint)}`,
-          ],
-          ["Sample Vol:", strVal(program.sampleVolume)],
-          ["R1 Vol:", strVal(program.r1Vol)],
-          ["R2 Vol:", strVal(program.r2Vol, "0")],
-        ];
-
-        const halfW = contentWidth / 2;
-
-        pairs.forEach(([key, value], index) => {
-          const column = index % 2;
-          const row = Math.floor(index / 2);
-
-          const cellX = px + column * halfW + 8;
-          const cellY = py + 2 + row * rowH;
-
-          doc
-            .fillColor(COLORS.muted)
-            .font("Helvetica-Bold")
-            .fontSize(7.4)
-            .text(
-              `${key} `,
-              cellX,
-              cellY + 2.5,
-              {
-                width: halfW - 12,
-                lineBreak: false,
-              },
-            );
-
-          const keyW = doc.widthOfString(`${key} `);
-
-          doc
-            .fillColor(COLORS.ink)
-            .font("Helvetica-Bold")
-            .fontSize(7.4)
-            .text(
-              value,
-              cellX + keyW,
-              cellY + 2.5,
-              {
-                width: halfW - 12 - keyW,
-                lineBreak: false,
-              },
-            );
-        });
-
-        // Method and Unit Row
-        const bottomY = py + gridH;
-
-        doc
-          .rect(
-            px,
-            bottomY,
-            contentWidth,
-            bottomRowH,
-          )
-          .fill(COLORS.surfaceAlt);
-
-        doc
-          .moveTo(px, bottomY)
-          .lineTo(px + contentWidth, bottomY)
-          .lineWidth(0.5)
-          .strokeColor(COLORS.primaryBorder)
-          .stroke();
-
-        const methodValue = strVal(program.method);
-        const unitValue = strVal(program.unit);
-
-        doc
-          .fillColor(COLORS.muted)
-          .font("Helvetica-Bold")
-          .fontSize(7.4)
-          .text(
-            "Method: ",
-            px + 8,
-            bottomY + 4,
-            {
-              continued: true,
-              lineBreak: false,
-            },
-          );
-
-        doc
-          .fillColor(COLORS.primaryDark)
-          .font("Helvetica-Bold")
-          .fontSize(7.4)
-          .text(methodValue, {
-            lineBreak: false,
-          });
-
-        doc
-          .fillColor(COLORS.muted)
-          .font("Helvetica-Bold")
-          .fontSize(7.4)
-          .text(
-            "Unit: ",
-            px + halfW + 8,
-            bottomY + 4,
-            {
-              continued: true,
-              lineBreak: false,
-            },
-          );
-
-        doc
-          .fillColor(COLORS.primary)
-          .font("Helvetica-Bold")
-          .fontSize(7.4)
-          .text(unitValue, {
-            lineBreak: false,
-          });
-
-        doc
-          .roundedRect(
-            px,
-            py,
-            contentWidth,
-            cardH,
-            5,
-          )
-          .lineWidth(0.8)
-          .strokeColor(COLORS.primaryBorder)
-          .stroke();
-
-        doc
-          .rect(px, py, 3.5, cardH)
-          .fill(COLORS.primaryDark);
-
-        doc.y = py + cardH + 6;
-      });
+    return Buffer.from(pdfBuffer);
+  } finally {
+    if (browser) {
+      await browser.close();
     }
-
-    // ----------------------------------------------
-    // Page Footers
-    // ----------------------------------------------
-
-    const pageRange = doc.bufferedPageRange();
-
-    for (let index = 0; index < pageRange.count; index++) {
-      doc.switchToPage(index);
-
-      const footerY = doc.page.height - 17;
-
-      doc
-        .fillColor(COLORS.muted)
-        .font("Helvetica")
-        .fontSize(7.2)
-        .text(
-          `Biobase Myanmar · Lot ${strVal(lotNo)}`,
-          contentLeft,
-          footerY,
-          {
-            width: contentWidth / 2,
-            align: "left",
-            lineBreak: false,
-          },
-        );
-
-      doc
-        .fillColor(COLORS.muted)
-        .font("Helvetica")
-        .fontSize(7.2)
-        .text(
-          `Page ${index + 1} of ${pageRange.count}`,
-          contentLeft + contentWidth / 2,
-          footerY,
-          {
-            width: contentWidth / 2,
-            align: "right",
-            lineBreak: false,
-          },
-        );
-    }
-
-    doc.end();
-  });
+  }
 }

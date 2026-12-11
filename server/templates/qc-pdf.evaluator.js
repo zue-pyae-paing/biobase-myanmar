@@ -1,18 +1,22 @@
 
 export const QC_SD_PERCENT = 14.78;
 
-const QC_SD_FACTOR = QC_SD_PERCENT / 100;
+export function strVal(value, fallback = "-") {
+  if (value === null || value === undefined || value === "") {
+    return fallback;
+  }
 
-// --------------------------------------------------
-// Date Formatter
-// --------------------------------------------------
+  return String(value);
+}
 
 export function formatDateDash(value) {
   if (!value) return "-";
 
-  const date = value instanceof Date ? value : new Date(value);
+  const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) return String(value);
+  if (Number.isNaN(date.getTime())) {
+    return "-";
+  }
 
   const day = String(date.getDate()).padStart(2, "0");
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -21,18 +25,12 @@ export function formatDateDash(value) {
   return `${day}-${month}-${year}`;
 }
 
-// --------------------------------------------------
-// Numeric Parser
-// --------------------------------------------------
-
-export function parseNumericTarget(input) {
-  if (typeof input === "number" && Number.isFinite(input)) {
-    return input;
+export function parseNumericTarget(value) {
+  if (value === null || value === undefined || value === "") {
+    return null;
   }
 
-  if (typeof input !== "string") return null;
-
-  const normalized = input.replace(/,/g, "").trim();
+  const normalized = String(value).replace(/,/g, "").trim();
   const match = normalized.match(/-?\d+(?:\.\d+)?/);
 
   if (!match) return null;
@@ -42,175 +40,134 @@ export function parseNumericTarget(input) {
   return Number.isFinite(number) ? number : null;
 }
 
-// --------------------------------------------------
-// QC Range Calculation
-// Target ± 14.78%
-// --------------------------------------------------
+export function calculateQcRange(target) {
+  const numericTarget = parseNumericTarget(target);
 
-export function calculateQcRange(
-  target,
-  percent = QC_SD_PERCENT,
-) {
-  const value = parseNumericTarget(target);
-
-  if (value === null) return null;
-
-  const factor = Number(percent) / 100;
-
-  if (!Number.isFinite(factor) || factor < 0) {
+  if (numericTarget === null) {
     return null;
   }
 
-  const deviation = Math.abs(value) * factor;
+  const deviation =
+    Math.abs(numericTarget) * (QC_SD_PERCENT / 100);
 
   return {
-    lower: Number((value - deviation).toFixed(2)),
-    upper: Number((value + deviation).toFixed(2)),
+    min: numericTarget - deviation,
+    max: numericTarget + deviation,
   };
 }
 
-// --------------------------------------------------
-// Format Range
-// Example: 185 -> 157.66 - 212.34
-// --------------------------------------------------
+export function formatNumber(value, decimals = 2) {
+  if (value === null || value === undefined || value === "") {
+    return "-";
+  }
 
-export function formatQcRange(
-  target,
-  percent = QC_SD_PERCENT,
-) {
-  const range = calculateQcRange(target, percent);
+  const number = Number(value);
+
+  if (!Number.isFinite(number)) {
+    return String(value);
+  }
+
+  return Number(number.toFixed(decimals)).toString();
+}
+
+export function formatQcRange(target) {
+  const range = calculateQcRange(target);
 
   if (!range) return "-";
 
-  return `${range.lower.toFixed(2)} - ${range.upper.toFixed(2)}`;
+  return `${formatNumber(range.min)} - ${formatNumber(range.max)}`;
 }
 
-// --------------------------------------------------
-// Check Actual Result
-// --------------------------------------------------
+export function isWithinQcRange(value, target) {
+  const numericValue = parseNumericTarget(value);
+  const range = calculateQcRange(target);
 
-export function isWithinQcRange(
-  target,
-  actual,
-  percent = QC_SD_PERCENT,
-) {
-  const actualValue = parseNumericTarget(actual);
-  const range = calculateQcRange(target, percent);
-
-  if (actualValue === null || !range) {
+  if (numericValue === null || !range) {
     return false;
   }
 
   return (
-    actualValue >= range.lower &&
-    actualValue <= range.upper
+    numericValue >= range.min &&
+    numericValue <= range.max
   );
 }
 
-// Compatibility for existing imports.
-export function isWithinTenPercent(target, actual) {
-  return isWithinQcRange(target, actual);
+export function isWithinTenPercent(value, target) {
+  const numericValue = parseNumericTarget(value);
+  const numericTarget = parseNumericTarget(target);
+
+  if (numericValue === null || numericTarget === null) {
+    return false;
+  }
+
+  const deviation = Math.abs(numericTarget) * 0.1;
+
+  return (
+    numericValue >= numericTarget - deviation &&
+    numericValue <= numericTarget + deviation
+  );
 }
 
-// --------------------------------------------------
-// Evaluate QC Status
-// --------------------------------------------------
-
-export function evaluateStatus(
+export function evaluateStatus({
+  qcValue,
   qcTarget,
-  qcActual,
-  sampleTarget,
-  sampleActual,
-) {
-  const qcOk = isWithinQcRange(qcTarget, qcActual);
+  knownSampleValue,
+  knownSampleTarget,
+}) {
+  const qcPass = isWithinQcRange(qcValue, qcTarget);
 
-  const sampleOk = isWithinQcRange(
-    sampleTarget,
-    sampleActual,
+  const samplePass = isWithinQcRange(
+    knownSampleValue,
+    knownSampleTarget,
   );
 
-  if (qcOk && sampleOk) return "PASS";
+  if (qcPass && samplePass) {
+    return "PASS";
+  }
 
-  if (qcOk && !sampleOk) return "QC PASS";
+  if (qcPass) {
+    return "QC PASS";
+  }
 
-  if (!qcOk && sampleOk) return "SAMPLE PASS";
+  if (samplePass) {
+    return "SAMPLE PASS";
+  }
 
   return "FAIL";
 }
 
-// --------------------------------------------------
-// User Display Name
-// --------------------------------------------------
-
-export function getUserDisplayName(userObj) {
-  if (!userObj || typeof userObj !== "object") {
-    return "-";
-  }
+export function getUserDisplayName(user) {
+  if (!user) return "-";
 
   return (
-    userObj.fullName ||
-    userObj.name ||
-    userObj.username ||
-    userObj.email ||
+    user.name ||
+    user.fullName ||
+    user.username ||
+    user.email ||
     "-"
   );
 }
 
-// --------------------------------------------------
-// String Formatter
-// --------------------------------------------------
-
-export function strVal(value, fallback = "-") {
-  if (
-    value === null ||
-    value === undefined ||
-    value === ""
-  ) {
-    return fallback;
+export function formatValueWithRange(value, target, unit = "") {
+  if (value === null || value === undefined || value === "") {
+    return "-";
   }
 
-  return String(value);
+  const range = formatQcRange(target);
+  const formattedValue = strVal(value);
+  const formattedUnit = unit ? ` ${unit}` : "";
+
+  if (range === "-") {
+    return `${formattedValue}${formattedUnit}`;
+  }
+
+  return `${formattedValue}${formattedUnit} (${range}${formattedUnit})`;
 }
 
-// --------------------------------------------------
-// Format Value + Range + Unit
-// Example: 185 (157.66 - 212.34) mg/dL
-// --------------------------------------------------
-
-export function formatValueWithRange(
-  value,
-  unit,
-  percent = QC_SD_PERCENT,
-) {
-  const numericValue = parseNumericTarget(value);
-
-  if (numericValue === null) {
-    return formatValueWithUnit(value, unit);
+export function formatValueWithUnit(value, unit = "") {
+  if (value === null || value === undefined || value === "") {
+    return "-";
   }
 
-  const range = formatQcRange(numericValue, percent);
-  const unitText = strVal(unit, "");
-
-  const formattedValue = Number.isInteger(numericValue)
-    ? String(numericValue)
-    : String(Number(numericValue.toFixed(2)));
-
-  return `${formattedValue} (${range})${
-    unitText ? ` ${unitText}` : ""
-  }`;
-}
-
-// --------------------------------------------------
-// Format Value + Unit
-// --------------------------------------------------
-
-export function formatValueWithUnit(value, unit) {
-  const valueText = strVal(value);
-  const unitText = strVal(unit, "");
-
-  if (valueText === "-" || !unitText) {
-    return valueText;
-  }
-
-  return `${valueText} ${unitText}`;
+  return `${strVal(value)}${unit ? ` ${unit}` : ""}`;
 }

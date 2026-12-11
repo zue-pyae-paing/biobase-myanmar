@@ -1,21 +1,41 @@
+
 import mongoose from "mongoose";
-import { generateQcReportPdf } from "../services/qc-pdf.service.js";
+
+import {
+  generateQcReportPdf,
+} from "../services/qc-pdf.service.js";
+
+// --------------------------------------------------
+// Export QC PDF
+// --------------------------------------------------
 
 export async function exportQcHtmlPdf(req, res, next) {
   try {
     const qcRecordId =
-      req.params.qcRecordId || req.query.qcRecordId || req.query.id;
+      req.params.qcRecordId ||
+      req.query.qcRecordId ||
+      req.query.id;
+
     const category = req.query.category;
 
-    if (!qcRecordId || typeof qcRecordId !== "string" || !qcRecordId.trim()) {
-      res.status(400).json({ message: "qcRecordId is required." });
-      return;
+    if (
+      !qcRecordId ||
+      typeof qcRecordId !== "string" ||
+      !qcRecordId.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "qcRecordId is required.",
+      });
     }
 
     const cleanId = qcRecordId.trim();
+
     if (!mongoose.Types.ObjectId.isValid(cleanId)) {
-      res.status(400).json({ message: "Invalid qcRecordId format." });
-      return;
+      return res.status(400).json({
+        success: false,
+        message: "Invalid qcRecordId format.",
+      });
     }
 
     const result = await generateQcReportPdf({
@@ -24,22 +44,42 @@ export async function exportQcHtmlPdf(req, res, next) {
     });
 
     if (!result) {
-      res.status(404).json({ message: "QC record not found." });
-      return;
+      return res.status(404).json({
+        success: false,
+        message: "QC record not found.",
+      });
     }
 
-    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Type",
+      "application/pdf",
+    );
+
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="${result.fileName}"`,
     );
-    res.send(result.buffer);
-  } catch (err) {
-    console.error("[PDF Export 500 Error]:", err);
-    res.status(500).json({
+
+    res.setHeader(
+      "Content-Length",
+      result.buffer.length,
+    );
+
+    res.setHeader(
+      "Cache-Control",
+      "no-store",
+    );
+
+    return res.send(result.buffer);
+  } catch (error) {
+    console.error("[QC PDF Export Error]:", error);
+
+    return res.status(500).json({
       success: false,
-      message: err?.message || "Failed to generate QC PDF",
-      stack: process.env.NODE_ENV !== "production" ? err?.stack : undefined,
+      message:
+        process.env.NODE_ENV === "production"
+          ? "Failed to generate QC PDF."
+          : error.message,
     });
   }
 }

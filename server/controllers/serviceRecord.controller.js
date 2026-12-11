@@ -1,8 +1,13 @@
+
 import * as serviceRecordService from "../services/serviceRecord.service.js";
 
 import {
   createServiceRecordPdf,
 } from "../services/serviceRecordPdf.service.js";
+
+// --------------------------------------------------
+// Create Service Record
+// --------------------------------------------------
 
 export async function createServiceRecord(req, res, next) {
   try {
@@ -19,9 +24,13 @@ export async function createServiceRecord(req, res, next) {
       data: record,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
+
+// --------------------------------------------------
+// List Service Records
+// --------------------------------------------------
 
 export async function listServiceRecords(req, res, next) {
   try {
@@ -35,9 +44,13 @@ export async function listServiceRecords(req, res, next) {
       pagination: result.pagination,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
+
+// --------------------------------------------------
+// Get Service Record By ID
+// --------------------------------------------------
 
 export async function getServiceRecordById(req, res, next) {
   try {
@@ -50,9 +63,13 @@ export async function getServiceRecordById(req, res, next) {
       data: record,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
+
+// --------------------------------------------------
+// Update Service Record
+// --------------------------------------------------
 
 export async function updateServiceRecordById(req, res, next) {
   try {
@@ -67,9 +84,13 @@ export async function updateServiceRecordById(req, res, next) {
       data: record,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
+
+// --------------------------------------------------
+// Delete Service Record
+// --------------------------------------------------
 
 export async function deleteServiceRecordById(req, res, next) {
   try {
@@ -82,9 +103,13 @@ export async function deleteServiceRecordById(req, res, next) {
       message: "Service record deleted successfully",
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
+
+// --------------------------------------------------
+// Export Service Record PDF
+// --------------------------------------------------
 
 export async function exportServiceRecordPdf(req, res, next) {
   try {
@@ -92,12 +117,16 @@ export async function exportServiceRecordPdf(req, res, next) {
       req.validated.params.id,
     );
 
+    // PDF service handles headers and streams directly to response.
     createServiceRecordPdf(record, res);
+
   } catch (error) {
+    console.error("Export Service Record PDF Error:", error);
+
     if (!res.headersSent) {
-      next(error);
-    } else {
-      res.destroy(error);
+      return next(error);
     }
+
+    return res.destroy(error);
   }
 }

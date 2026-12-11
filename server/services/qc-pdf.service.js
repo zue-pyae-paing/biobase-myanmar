@@ -57,7 +57,9 @@ export async function generateQcReportPdf({
     : [anchorRecord];
 
   const recordsToRender =
-    lotRecords.length > 0 ? lotRecords : [anchorRecord];
+    lotRecords.length > 0
+      ? lotRecords
+      : [anchorRecord];
 
   // -----------------------------------------------
   // Find Users
@@ -193,7 +195,7 @@ export async function generateQcReportPdf({
 
       qcValue: record.qcValue ?? 0,
 
-      qcRange: record.qcRange,
+      qcRange: record.qcRange ?? "-",
 
       qcResult: record.qcResult ?? 0,
 
@@ -231,6 +233,10 @@ export async function generateQcReportPdf({
     qcRecords,
     programParameters,
   });
+
+  // -----------------------------------------------
+  // File Name
+  // -----------------------------------------------
 
   const safeLotNo = String(lotNo).replace(
     /[^a-zA-Z0-9_-]/g,

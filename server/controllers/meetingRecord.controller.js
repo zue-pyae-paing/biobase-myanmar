@@ -1,28 +1,34 @@
+
 import { meetingRecordService } from "../services/meetingRecord.service.js";
+
+// ============================================
+// LIST MEETING RECORDS
+// ============================================
 
 export const listMeetingRecords = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
     const data = await meetingRecordService.listMeetingRecords(
       req.query,
-      userId,
     );
 
-    res.json({
+    return res.status(200).json({
       success: true,
       data,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// GET MEETING RECORD BY ID
+// ALL USERS CAN VIEW
+// ============================================
+
 export const getMeetingRecordById = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
     const record = await meetingRecordService.getMeetingRecordById(
       req.params.id,
-      userId,
     );
 
     if (!record) {
@@ -32,35 +38,61 @@ export const getMeetingRecordById = async (req, res, next) => {
       });
     }
 
-    res.json({
+    return res.status(200).json({
       success: true,
       data: record,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// CREATE MEETING RECORD
+// ============================================
+
 export const createMeetingRecord = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    const userId = req.user?._id ?? req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
     const record = await meetingRecordService.createMeetingRecord(
       req.body,
       userId,
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
+      message: "Meeting record created successfully.",
       data: record,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// UPDATE MEETING RECORD
+// CREATOR ONLY
+// ============================================
+
 export const updateMeetingRecord = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    const userId = req.user?._id ?? req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
     const updated = await meetingRecordService.updateMeetingRecord(
       req.params.id,
       req.body,
@@ -74,18 +106,32 @@ export const updateMeetingRecord = async (req, res, next) => {
       });
     }
 
-    res.json({
+    return res.status(200).json({
       success: true,
+      message: "Meeting record updated successfully.",
       data: updated,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// DELETE MEETING RECORD
+// CREATOR ONLY
+// ============================================
+
 export const deleteMeetingRecord = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    const userId = req.user?._id ?? req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
     const deleted = await meetingRecordService.deleteMeetingRecord(
       req.params.id,
       userId,
@@ -98,18 +144,31 @@ export const deleteMeetingRecord = async (req, res, next) => {
       });
     }
 
-    res.json({
+    return res.status(200).json({
       success: true,
       message: "Meeting record deleted successfully.",
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// TOGGLE TODO ITEM
+// CREATOR ONLY
+// ============================================
+
 export const toggleTodoItem = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    const userId = req.user?._id ?? req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
     const updated = await meetingRecordService.toggleTodoItem(
       req.params.id,
       req.params.todoId,
@@ -123,18 +182,23 @@ export const toggleTodoItem = async (req, res, next) => {
       });
     }
 
-    res.json({
+    return res.status(200).json({
       success: true,
       data: updated,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    return next(error);
   }
 };
 
+// ============================================
+// EXPORT MONTHLY PDF
+// AUTHENTICATED USERS
+// ============================================
+
 export const exportMonthlyPdf = async (req, res, next) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    const userId = req.user?._id ?? req.user?.id;
 
     if (!userId) {
       return res.status(401).json({
@@ -146,7 +210,6 @@ export const exportMonthlyPdf = async (req, res, next) => {
     await meetingRecordService.streamMonthlyPdf(
       req.query,
       res,
-      userId,
     );
   } catch (error) {
     console.error("PDF EXPORT ERROR:", error);
@@ -162,6 +225,6 @@ export const exportMonthlyPdf = async (req, res, next) => {
       });
     }
 
-    next(error);
+    return next(error);
   }
 };
